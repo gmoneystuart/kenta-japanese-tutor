@@ -23,6 +23,12 @@ function pill(text) {
   const p = document.getElementById('status-pill');
   p.hidden = !text; p.textContent = text || '';
 }
+// Kanji-only text (学校, 先生) can be read with Chinese pronunciation by the voice model.
+// Single words are always voiced from their kana reading; sentences fall back to it when they have no kana.
+const KANA = /[\u3040-\u30ff]/;
+const sayWord = (word, reading) => (reading && KANA.test(reading) ? reading.replace(/\s+/g, '') : word);
+const saySentence = (jp, reading) => (!KANA.test(jp) && reading && KANA.test(reading) ? reading : jp);
+const sayCard = (c) => (c.kind === 'word' ? sayWord(c.front, c.reading) : saySentence(c.front, c.reading));
 const speakBtn = (text, label = '▶') => `<button class="iconbtn" data-speak="${esc(text)}" title="Play">${label}</button>`;
 function wireSpeak(root = view) {
   $$('[data-speak]', root).forEach(b => b.onclick = async (e) => {
@@ -134,7 +140,7 @@ async function Lesson(id) {
       <div class="card"><h2 style="margin-top:0">Grammar: ${esc(g.title)}</h2>
         <p>${esc(g.explanation)}</p>
         ${g.formation ? `<p class="small"><b>How to form it:</b> ${esc(g.formation)}</p>` : ''}
-        ${(g.examples || []).map(x => `<div class="row" style="align-items:flex-start;margin:8px 0">${speakBtn(x.jp)}<div><div class="jp">${esc(x.jp)}</div><div class="small muted">${esc(x.reading)}</div><div class="en">${esc(x.en)}</div></div></div>`).join('')}
+        ${(g.examples || []).map(x => `<div class="row" style="align-items:flex-start;margin:8px 0">${speakBtn(saySentence(x.jp, x.reading))}<div><div class="jp">${esc(x.jp)}</div><div class="small muted">${esc(x.reading)}</div><div class="en">${esc(x.en)}</div></div></div>`).join('')}
       </div>
       <div class="card dialogue hidden-en" id="dlg"><div class="row spread"><h2 style="margin:0">Dialogue</h2>
         <div class="row"><button class="btn" id="playall">▶ Play all</button><button class="btn" id="toggle-en">Show English</button></div></div>
@@ -143,7 +149,7 @@ async function Lesson(id) {
       </div>
       <div class="card"><h2 style="margin-top:0">Words (${(lesson.vocab || []).length})</h2>
         ${(lesson.vocab || []).map(v => `<div class="vocab"><div class="e">${esc(v.emoji || '')}</div><div style="flex:1">
-          <div class="row">${speakBtn(v.word)}<span class="w">${esc(v.word)}</span><span class="muted">${esc(v.reading)}${v.pitch != null ? ` [${esc(v.pitch)}]` : ''}</span></div>
+          <div class="row">${speakBtn(sayWord(v.word, v.reading))}<span class="w">${esc(v.word)}</span><span class="muted">${esc(v.reading)}${v.pitch != null ? ` [${esc(v.pitch)}]` : ''}</span></div>
           <div>${esc(v.meaning)}</div>
           <div class="small"><span class="jp" style="font-size:15px">${esc(v.example)}</span> ${speakBtn(v.example, '♪')} <span class="en">${esc(v.exampleEn)}</span></div>
           ${v.mnemonic ? `<div class="small muted">💡 ${esc(v.mnemonic)}</div>` : ''}
@@ -176,7 +182,7 @@ async function Lesson(id) {
       const n = await addLessonCards(lesson);
       toast(`Added ${n} cards. They'll appear in your daily reviews.`);
       render();
-      prefetch((lesson.vocab || []).map(v => v.word));
+      prefetch((lesson.vocab || []).map(v => sayWord(v.word, v.reading)));
     };
     $('#regen').onclick = async () => {
       if (!confirm('Write a fresh version of this lesson? Cards you already added stay.')) return;
@@ -355,19 +361,19 @@ async function Review(lessonId) {
     const front = production
       ? `<div class="emoji-big">${esc(card.emoji || '🗣')}</div><p style="text-align:center">${esc(card.kind === 'correction' ? card.meaning : card.meaning)}</p>
          ${card.note ? `<p class="small muted" style="text-align:center">${esc(card.note)}</p>` : ''}<p class="small muted" style="text-align:center">Say it in Japanese, out loud.</p>`
-      : `<div class="jp-big">${esc(card.front)}</div><div style="text-align:center">${speakBtn(card.front)}</div>
+      : `<div class="jp-big">${esc(card.front)}</div><div style="text-align:center">${speakBtn(sayCard(card))}</div>
          <p class="small muted" style="text-align:center">Read it aloud. What does it mean?</p>`;
     view.innerHTML = `<div class="row spread small muted"><span>${dueN} due · ${newN} new</span><a href="#cards">Exit</a></div>
       <div class="card review-card" id="rc">${front}
         <button class="btn big" id="flip" style="margin-top:16px">Show answer</button></div>`;
     wireSpeak();
-    if (!production) speak(card.front).catch(() => {});
+    if (!production) speak(sayCard(card)).catch(() => {});
     $('#flip').onclick = async () => {
       const iv = await preview(card);
       $('#rc').innerHTML = `
         <div class="jp-big">${esc(card.front)}</div>
         <div class="reading">${esc(card.reading || '')}${card.pitch != null && card.pitch !== '' ? ` [${esc(card.pitch)}]` : ''}</div>
-        <div style="text-align:center;margin:6px 0">${speakBtn(card.front)} ${speakBtn(card.front, '🐢').replace('data-speak', 'data-rate="0.75" data-speak')}</div>
+        <div style="text-align:center;margin:6px 0">${speakBtn(sayCard(card))} ${speakBtn(sayCard(card), '🐢').replace('data-speak', 'data-rate="0.75" data-speak')}</div>
         ${card.emoji ? `<div class="emoji-big" style="font-size:44px">${esc(card.emoji)}</div>` : ''}
         <p style="text-align:center"><b>${esc(card.meaning || '')}</b></p>
         ${card.example ? `<p class="jp" style="text-align:center;font-size:16px">${esc(card.example)} ${speakBtn(card.example, '♪')}<br><span class="en">${esc(card.exampleEn || '')}</span></p>` : ''}
@@ -380,7 +386,7 @@ async function Review(lessonId) {
           <button class="g4" data-g="${Rating.Easy}">Easy<small>${humanInterval(iv[Rating.Easy])}</small></button>
         </div>`;
       wireSpeak();
-      if (production) speak(card.front).catch(() => {});
+      if (production) speak(sayCard(card)).catch(() => {});
       $$('.grades button').forEach(b => b.onclick = async () => { stopAudio(); await grade(card, Number(b.dataset.g)); done++; next(); });
     };
   };
