@@ -101,21 +101,25 @@ export async function generateText(prompt, { system, temperature = 0.4 } = {}) {
 }
 
 // ---- Text to speech: returns a WAV Blob ----
-export async function tts(text, { voice, style } = {}) {
+export async function tts(text, { voice } = {}) {
   const { tts: model } = await models();
   if (!model) throw new Error('No TTS model available.');
   const v = voice || (await kvGet('voice', 'Puck'));
-  const prompt = style ? `${style}: ${text}` : text;
-  const data = await api(`models/${model}:generateContent`, {
-    method: 'POST',
-    body: {
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v } } },
-      },
+  // Send only the Japanese text: any English instruction in the prompt gets read aloud
+  // and pushes the voice toward an English accent.
+  const body = (withLang) => ({
+    contents: [{ role: 'user', parts: [{ text }] }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v } }, ...(withLang ? { languageCode: 'ja-JP' } : {}) },
     },
   });
+  let data;
+  try { data = await api(`models/${model}:generateContent`, { method: 'POST', body: body(true) }); }
+  catch (e) {
+    if (e.status !== 400) throw e;
+    data = await api(`models/${model}:generateContent`, { method: 'POST', body: body(false) });
+  }
   const part = (data.candidates?.[0]?.content?.parts || []).find(p => p.inlineData);
   if (!part) throw new Error('TTS returned no audio.');
   const rate = Number((part.inlineData.mimeType.match(/rate=(\d+)/) || [])[1] || 24000);

@@ -1,5 +1,5 @@
 // App-shell cache so the app opens offline. Network-first, so updates show up right away.
-const CACHE = 'kenta-v1';
+const CACHE = 'kenta-v2';
 const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/app.js', 'js/db.js', 'js/curriculum.js',
   'js/gemini.js', 'js/audio.js', 'js/prompts.js', 'js/live.js', 'js/mic-worklet.js', 'js/srs.js', 'js/lessons.js',
   'vendor/ts-fsrs.mjs', 'icons/icon-192.png', 'icons/icon-512.png'];

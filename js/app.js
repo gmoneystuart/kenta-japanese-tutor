@@ -479,6 +479,7 @@ async function Settings() {
 }
 
 // ---------- boot ----------
+window.addEventListener('kenta-toast', (e) => toast(e.detail, 8000));
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
