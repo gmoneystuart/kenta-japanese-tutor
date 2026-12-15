@@ -1,6 +1,6 @@
 // Extra decks: ready-made card sets (e.g. class vocabulary) that sit beside the 28-day plan.
 // Each one is added, studied and removed as a whole from the Cards tab.
-import { db, kvGet, kvSet } from './db.js';
+import { db } from './db.js';
 import { newCard, addCards, allCards } from './srs.js';
 import { EXTRA_DECKS } from './decks/index.js';
 import { buildQueue } from './srs.js';
@@ -21,8 +21,6 @@ export function deckCards(deck) {
   }));
 }
 
-export const deckNewPerDay = (deck) => kvGet(`deckNewPerDay:${deck.id}`, deck.newPerDay);
-export const setDeckNewPerDay = (deck, n) => kvSet(`deckNewPerDay:${deck.id}`, n);
 
 export async function addDeck(deck) {
   return addCards(deckCards(deck));
