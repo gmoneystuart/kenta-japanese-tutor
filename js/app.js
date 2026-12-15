@@ -6,6 +6,7 @@ import { getLesson, generateLesson, addLessonCards, addCorrectionCard, entryById
 import { buildQueue, counts, grade, preview, humanInterval, Rating, streak, knownWords, parseKnownWords, saveKnownWords, allCards, resetScheduler } from './srs.js';
 import { conversationSystem, lessonPracticeSystem, glossPrompt, GLOSS_SYSTEM } from './prompts.js';
 import { LiveSession } from './live.js';
+import { EXTRA_DECKS, deckById, isExtraDeck, deckStatus, addDeck, removeDeck, deckNewPerDay, setDeckNewPerDay } from './decks.js';
 
 const view = document.getElementById('view');
 const MALE_VOICES = ['Puck', 'Charon', 'Fenrir', 'Orus', 'Achird', 'Algenib', 'Algieba', 'Alnilam', 'Enceladus', 'Iapetus', 'Rasalgethi', 'Sadachbia', 'Sadaltager', 'Schedar', 'Umbriel', 'Zubenelgenubi'];
@@ -61,6 +62,7 @@ async function Today() {
   const c = await counts();
   const s = await streak();
   const lesson = await getLesson(e.id);
+  const extras = await Promise.all(EXTRA_DECKS.map(async d => ({ d, st: await deckStatus(d) })));
   const inPlan = localDateStr() >= CURRICULUM[0].date && localDateStr() <= CURRICULUM.at(-1).date;
   view.innerHTML = `
     ${keyOk ? '' : `<div class="card" style="border-color:var(--accent)"><b>First step: add your free Gemini API key.</b>
@@ -83,6 +85,9 @@ async function Today() {
     <div class="card">
       <div class="row spread"><span>1. Flashcards <span class="muted small">30 min</span></span><a class="btn ${c.due + c.fresh ? 'primary' : ''}" href="#review">${c.due + c.fresh ? 'Review' : 'Done'}</a></div>
     </div>
+    ${extras.filter(x => x.st.added).map(({ d, st }) => `<div class="card">
+      <div class="row spread"><span>${esc(d.title)} <span class="muted small">${st.due} due · ${st.fresh} new</span></span><a class="btn ${st.due + st.fresh ? 'primary' : ''}" href="#review/${encodeURIComponent(d.id)}">${st.due + st.fresh ? 'Study' : 'Done'}</a></div>
+    </div>`).join('')}
     <div class="card">
       <div class="row spread"><span>2. Lesson <span class="muted small">30 min</span></span><a class="btn" href="#lesson/${e.id}">${lesson ? 'Open' : 'Create'}</a></div>
     </div>
@@ -329,18 +334,40 @@ async function Cards() {
   const c = await counts();
   const cards = await allCards();
   const byLesson = {};
-  cards.forEach(x => { (byLesson[x.lessonId || 'other'] ||= []).push(x); });
+  cards.filter(x => !isExtraDeck(x.lessonId)).forEach(x => { (byLesson[x.lessonId || 'other'] ||= []).push(x); });
+  const extras = await Promise.all(EXTRA_DECKS.map(async d => ({ d, st: await deckStatus(d), perDay: await deckNewPerDay(d) })));
   const name = (id) => id === 'corrections' ? 'Corrections from conversations' : (entryById(id) ? `${prettyDate(entryById(id).date)}: ${entryById(id).grammar}` : id);
   view.innerHTML = `<h1>Flashcards</h1>
     <div class="grid2"><div class="card stat"><b>${c.due}</b><span class="small muted">due now</span></div>
       <div class="card stat"><b>${c.fresh}</b><span class="small muted">new today</span></div></div>
     <a class="btn primary big" href="#review" ${c.due + c.fresh ? '' : 'style="opacity:.6"'}>Study now</a>
     <p class="small muted">Scheduled with FSRS, the same algorithm Anki uses. ${c.total} cards total, ${c.reviewedToday} reviews today.</p>
-    <h2>Decks</h2>
+    <h2>Class decks</h2>
+    ${extras.map(({ d, st, perDay }) => `<div class="card" data-deck="${d.id}">
+      <div class="row spread"><b>${esc(d.title)}</b>${st.added ? `<a class="btn primary" href="#review/${encodeURIComponent(d.id)}">Study</a>` : ''}</div>
+      <p class="small muted" style="margin:6px 0">${esc(d.blurb)}</p>
+      ${st.added
+        ? `<p class="small" style="margin:6px 0">${st.due} due · ${st.fresh} new today · ${st.seen} of ${st.total} seen</p>
+           <div class="row spread small"><label class="row" style="gap:6px">New per day <input type="number" class="deck-per" min="0" max="200" value="${perDay}" style="width:70px"></label>
+           <button class="btn danger deck-remove">Remove deck</button></div>
+           <details><summary class="small">${st.total} cards</summary><div class="small" style="margin-top:6px">${cards.filter(x => x.lessonId === d.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(x => `${esc(x.front)} <span class="muted">· ${esc(x.meaning)} · ${x.srs.state === 0 ? 'new' : 'due ' + humanInterval(x.srs.due)}</span>`).join('<br>')}</div></details>`
+        : `<button class="btn primary deck-add">Add ${st.total} cards</button>`}
+    </div>`).join('')}
+    <h2>Lesson decks</h2>
     ${Object.keys(byLesson).length ? Object.entries(byLesson).sort().map(([id, list]) => `
       <div class="card"><div class="row spread"><b class="small">${esc(name(id))}</b><a class="btn" href="#review/${encodeURIComponent(id)}">Study</a></div>
       <details><summary class="small">${list.length} cards</summary><div class="small" style="margin-top:6px">${list.map(x => `${esc(x.front)} <span class="muted">· due ${x.srs.state === 0 ? 'new' : humanInterval(x.srs.due)}</span>`).join('<br>')}</div></details></div>`).join('')
       : '<div class="card small muted">No cards yet. Open a lesson and tap "Add flashcards", or talk with Kenta and your corrections become cards.</div>'}`;
+  $$('[data-deck]').forEach(el => {
+    const d = deckById(el.dataset.deck);
+    const add = $('.deck-add', el), rm = $('.deck-remove', el), per = $('.deck-per', el);
+    if (add) add.onclick = async () => { const n = await addDeck(d); toast(`Added ${n} cards. Tap Study to start.`); Cards(); };
+    if (rm) rm.onclick = async () => {
+      if (!confirm(`Remove "${d.title}"? Its cards and their progress are deleted. You can add the deck again later.`)) return;
+      const n = await removeDeck(d); toast(`Removed ${n} cards.`); Cards();
+    };
+    if (per) per.onchange = async () => { await setDeckNewPerDay(d, Math.max(0, Number(per.value) || 0)); Cards(); };
+  });
 }
 
 // ---------- Review ----------
@@ -363,7 +390,7 @@ async function Review(lessonId) {
          ${card.note ? `<p class="small muted" style="text-align:center">${esc(card.note)}</p>` : ''}<p class="small muted" style="text-align:center">Say it in Japanese, out loud.</p>`
       : `<div class="jp-big">${esc(card.front)}</div><div style="text-align:center">${speakBtn(sayCard(card))}</div>
          <p class="small muted" style="text-align:center">Read it aloud. What does it mean?</p>`;
-    view.innerHTML = `<div class="row spread small muted"><span>${dueN} due · ${newN} new</span><a href="#cards">Exit</a></div>
+    view.innerHTML = `<div class="row spread small muted"><span>${deckById(lessonId) ? esc(deckById(lessonId).title) + ' · ' : ''}${dueN} due · ${newN} new</span><a href="#cards">Exit</a></div>
       <div class="card review-card" id="rc">${front}
         <button class="btn big" id="flip" style="margin-top:16px">Show answer</button></div>`;
     wireSpeak();

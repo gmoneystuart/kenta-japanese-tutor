@@ -2,6 +2,7 @@
 import { fsrs, generatorParameters, createEmptyCard, Rating, State } from '../vendor/ts-fsrs.mjs';
 import { db, kvGet, kvSet } from './db.js';
 import { localDateStr } from './curriculum.js';
+import { EXTRA_DECKS } from './decks/index.js';
 
 let scheduler;
 async function f() {
@@ -39,19 +40,24 @@ export async function allCards() {
 }
 
 // Build today's queue: due reviews first (oldest due first), then new cards up to the daily limit.
+// Extra decks (e.g. class vocabulary) have their own daily new-card limit and only introduce new cards
+// when studied on their own; their reviews still show up in the main queue.
 export async function buildQueue({ lessonId } = {}) {
   const now = new Date();
   const today = localDateStr();
-  const limit = await kvGet('newPerDay', 20);
-  let cards = await allCards();
-  if (lessonId) cards = cards.filter(c => c.lessonId === lessonId);
-  const introducedToday = (await allCards()).filter(c => c.introducedOn === today).length;
+  const extraIds = new Set(EXTRA_DECKS.map(d => d.id));
+  const deck = EXTRA_DECKS.find(d => d.id === lessonId);
+  const limit = deck ? await kvGet(`deckNewPerDay:${deck.id}`, deck.newPerDay) : await kvGet('newPerDay', 20);
+  const all = await allCards();
+  const cards = lessonId ? all.filter(c => c.lessonId === lessonId) : all;
+  const countsHere = c => (deck ? c.lessonId === deck.id : !extraIds.has(c.lessonId));
+  const introducedToday = all.filter(c => c.introducedOn === today && countsHere(c)).length;
   // Like Anki's 20-minute "learn ahead" limit: short-step learning cards come back within the session.
   const learnAhead = new Date(now.getTime() + 20 * 60000);
   const isLearning = c => c.srs.state === State.Learning || c.srs.state === State.Relearning;
   const due = cards.filter(c => c.srs.state !== State.New && c.srs.due <= now).sort((a, b) => a.srs.due - b.srs.due);
   const ahead = cards.filter(c => isLearning(c) && c.srs.due > now && c.srs.due <= learnAhead).sort((a, b) => a.srs.due - b.srs.due);
-  const fresh = cards.filter(c => c.srs.state === State.New)
+  const fresh = cards.filter(c => c.srs.state === State.New && countsHere(c))
     .sort((a, b) => (a.lessonId || '').localeCompare(b.lessonId || '') || (a.order ?? 0) - (b.order ?? 0) || a.createdAt.localeCompare(b.createdAt))
     .slice(0, Math.max(0, limit - introducedToday));
   // Learning cards that come due within 20 minutes are shown only once nothing else is left.
