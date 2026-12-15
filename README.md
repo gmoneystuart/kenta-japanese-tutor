@@ -9,6 +9,7 @@ Everything runs in your browser. There is no server and no account: your Gemini 
 - **Talk**: live voice conversation (Gemini Live), Japanese subtitles for both sides, tap a line for readings and a translation, "slower", "again" and "English" buttons. When you make a real mistake, Kenta explains it in English, has you repeat the correct sentence, then replays his line so you can try again. Each correction is saved as a flashcard.
 - **Lessons**: one per plan day. Each has a grammar point, example sentences, a casual dialogue (Kenta and Yui) with audio for shadowing, 20 new words with emoji, pitch accent and mnemonics, and drills. "Add flashcards" creates the lesson's deck. "Practice by voice" starts a guided speaking lesson.
 - **Cards**: FSRS scheduling with Again / Hard / Good / Easy, 20 new cards a day by default, native-sounding audio on every card, and keyboard shortcuts (space, 1 to 4).
+- **Class decks**: ready-made decks such as Section 11 (colors, clothes, food, wearing verbs, sentences, shopping words). Add one from the Cards tab, study it with its own daily new-card limit, and remove it when you're done.
 - **Known words**: import your JALUP / Anki deck so Kenta uses words you know and lessons skip them.
 - **Fukuoka flavor**: Hakata-ben off, light (default) or strong.
 - **Backup**: export on one device, import on another.
