@@ -47,7 +47,7 @@ export async function buildQueue({ lessonId } = {}) {
   const today = localDateStr();
   const extraIds = new Set(EXTRA_DECKS.map(d => d.id));
   const deck = EXTRA_DECKS.find(d => d.id === lessonId);
-  const limit = deck ? await kvGet(`deckNewPerDay:${deck.id}`, deck.newPerDay) : await kvGet('newPerDay', 20);
+  const lim = await limits(lessonId);
   const all = await allCards();
   const cards = lessonId ? all.filter(c => c.lessonId === lessonId) : all;
   const countsHere = c => (deck ? c.lessonId === deck.id : !extraIds.has(c.lessonId));
@@ -55,15 +55,62 @@ export async function buildQueue({ lessonId } = {}) {
   // Like Anki's 20-minute "learn ahead" limit: short-step learning cards come back within the session.
   const learnAhead = new Date(now.getTime() + 20 * 60000);
   const isLearning = c => c.srs.state === State.Learning || c.srs.state === State.Relearning;
-  const due = cards.filter(c => c.srs.state !== State.New && c.srs.due <= now).sort((a, b) => a.srs.due - b.srs.due);
+  // Learning cards are always shown; graduated reviews stop at the daily review limit (like Anki's "Maximum reviews/day").
+  const reviewsLeft = Math.max(0, lim.reviewsPerDay + lim.extraReviews - await reviewsDoneToday(deck ? deck.id : null));
+  const dueAll = cards.filter(c => c.srs.state !== State.New && c.srs.due <= now).sort((a, b) => a.srs.due - b.srs.due);
+  const dueReviews = dueAll.filter(c => c.srs.state === State.Review).slice(0, reviewsLeft);
+  const due = dueAll.filter(c => c.srs.state !== State.Review || dueReviews.includes(c));
   const ahead = cards.filter(c => isLearning(c) && c.srs.due > now && c.srs.due <= learnAhead).sort((a, b) => a.srs.due - b.srs.due);
   const fresh = cards.filter(c => c.srs.state === State.New && countsHere(c))
     .sort((a, b) => (a.lessonId || '').localeCompare(b.lessonId || '') || (a.order ?? 0) - (b.order ?? 0) || a.createdAt.localeCompare(b.createdAt))
-    .slice(0, Math.max(0, limit - introducedToday));
+    .slice(0, Math.max(0, lim.newPerDay + lim.extraNew - introducedToday));
   // Learning cards that come due within 20 minutes are shown only once nothing else is left.
   const queue = [...due, ...fresh];
   return { due, fresh, queue: queue.length ? queue : ahead };
 }
+
+// ---- Daily limits (like Anki's deck options), per scope: the main queue or one extra deck ----
+const scopeOf = (lessonId) => (EXTRA_DECKS.some(d => d.id === lessonId) ? lessonId : 'main');
+
+export async function limits(lessonId) {
+  const scope = scopeOf(lessonId);
+  const deck = EXTRA_DECKS.find(d => d.id === scope);
+  const today = localDateStr();
+  const extra = await kvGet(`extra:${scope}:${today}`, { n: 0, r: 0 });
+  return {
+    scope,
+    newPerDay: deck ? await kvGet(`deckNewPerDay:${deck.id}`, deck.newPerDay) : await kvGet('newPerDay', 20),
+    reviewsPerDay: deck ? await kvGet(`deckReviewsPerDay:${deck.id}`, 200) : await kvGet('reviewsPerDay', 200),
+    extraNew: extra.n || 0,
+    extraReviews: extra.r || 0,
+  };
+}
+
+export async function setLimit(lessonId, which, value) {
+  const scope = scopeOf(lessonId);
+  const v = Math.max(0, Math.round(Number(value) || 0));
+  const key = scope === 'main'
+    ? (which === 'new' ? 'newPerDay' : 'reviewsPerDay')
+    : (which === 'new' ? `deckNewPerDay:${scope}` : `deckReviewsPerDay:${scope}`);
+  await kvSet(key, v);
+}
+
+// "Custom study": raise today's limit only. Resets tomorrow.
+export async function studyMoreToday(lessonId, { newCards = 0, reviews = 0 } = {}) {
+  const scope = scopeOf(lessonId);
+  const key = `extra:${scope}:${localDateStr()}`;
+  const cur = await kvGet(key, { n: 0, r: 0 });
+  await kvSet(key, { n: (cur.n || 0) + newCards, r: (cur.r || 0) + reviews });
+}
+
+async function reviewsDoneToday(deckId) {
+  const today = localDateStr();
+  return (await db.all('log')).filter(l => l.day === today && l.wasReview && (!deckId || l.deck === deckId)).length;
+}
+
+// Card direction: 'jp' (Japanese first), 'en' (English + emoji first) or 'mixed' (alternates on reviews).
+export const getDirection = () => kvGet('cardDirection', 'mixed');
+export const setDirection = (d) => kvSet('cardDirection', d);
 
 export async function counts() {
   const { due, fresh } = await buildQueue();
@@ -89,7 +136,7 @@ export async function grade(card, rating) {
   const { card: next } = s.next(card.srs, now, rating);
   const updated = { ...card, srs: next, introducedOn: card.introducedOn || localDateStr() };
   await db.put('cards', updated);
-  await db.put('log', { cardId: card.id, rating, at: now.toISOString(), day: localDateStr() });
+  await db.put('log', { cardId: card.id, rating, at: now.toISOString(), day: localDateStr(), deck: card.lessonId, wasReview: card.srs.state === State.Review });
   return updated;
 }
 

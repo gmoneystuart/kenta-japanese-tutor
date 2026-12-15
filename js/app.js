@@ -6,7 +6,8 @@ import { getLesson, generateLesson, addLessonCards, addCorrectionCard, entryById
 import { buildQueue, counts, grade, preview, humanInterval, Rating, streak, knownWords, parseKnownWords, saveKnownWords, allCards, resetScheduler } from './srs.js';
 import { conversationSystem, lessonPracticeSystem, glossPrompt, GLOSS_SYSTEM } from './prompts.js';
 import { LiveSession } from './live.js';
-import { EXTRA_DECKS, deckById, isExtraDeck, deckStatus, addDeck, removeDeck, deckNewPerDay, setDeckNewPerDay } from './decks.js';
+import { EXTRA_DECKS, deckById, isExtraDeck, deckStatus, addDeck, removeDeck } from './decks.js';
+import { limits, setLimit, studyMoreToday, getDirection, setDirection } from './srs.js';
 
 const view = document.getElementById('view');
 const MALE_VOICES = ['Puck', 'Charon', 'Fenrir', 'Orus', 'Achird', 'Algenib', 'Algieba', 'Alnilam', 'Enceladus', 'Iapetus', 'Rasalgethi', 'Sadachbia', 'Sadaltager', 'Schedar', 'Umbriel', 'Zubenelgenubi'];
@@ -335,21 +336,23 @@ async function Cards() {
   const cards = await allCards();
   const byLesson = {};
   cards.filter(x => !isExtraDeck(x.lessonId)).forEach(x => { (byLesson[x.lessonId || 'other'] ||= []).push(x); });
-  const extras = await Promise.all(EXTRA_DECKS.map(async d => ({ d, st: await deckStatus(d), perDay: await deckNewPerDay(d) })));
+  const extras = await Promise.all(EXTRA_DECKS.map(async d => ({ d, st: await deckStatus(d), lim: await limits(d.id) })));
+  const mainLim = await limits();
   const name = (id) => id === 'corrections' ? 'Corrections from conversations' : (entryById(id) ? `${prettyDate(entryById(id).date)}: ${entryById(id).grammar}` : id);
   view.innerHTML = `<h1>Flashcards</h1>
     <div class="grid2"><div class="card stat"><b>${c.due}</b><span class="small muted">due now</span></div>
       <div class="card stat"><b>${c.fresh}</b><span class="small muted">new today</span></div></div>
     <a class="btn primary big" href="#review" ${c.due + c.fresh ? '' : 'style="opacity:.6"'}>Study now</a>
     <p class="small muted">Scheduled with FSRS, the same algorithm Anki uses. ${c.total} cards total, ${c.reviewedToday} reviews today.</p>
+    <div class="card" data-scope=""><b class="small">Daily limits for lessons and corrections</b><div style="margin-top:8px">${limitsHTML(mainLim)}</div></div>
     <h2>Class decks</h2>
-    ${extras.map(({ d, st, perDay }) => `<div class="card" data-deck="${d.id}">
+    ${extras.map(({ d, st, lim }) => `<div class="card" data-deck="${d.id}">
       <div class="row spread"><b>${esc(d.title)}</b>${st.added ? `<a class="btn primary" href="#review/${encodeURIComponent(d.id)}">Study</a>` : ''}</div>
       <p class="small muted" style="margin:6px 0">${esc(d.blurb)}</p>
       ${st.added
         ? `<p class="small" style="margin:6px 0">${st.due} due · ${st.fresh} new today · ${st.seen} of ${st.total} seen</p>
-           <div class="row spread small"><label class="row" style="gap:6px">New per day <input type="number" class="deck-per" min="0" max="200" value="${perDay}" style="width:70px"></label>
-           <button class="btn danger deck-remove">Remove deck</button></div>
+           <div data-scope="${d.id}">${limitsHTML(lim)}</div>
+           <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn danger deck-remove">Remove deck</button></div>
            <details><summary class="small">${st.total} cards</summary><div class="small" style="margin-top:6px">${cards.filter(x => x.lessonId === d.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(x => `${esc(x.front)} <span class="muted">· ${esc(x.meaning)} · ${x.srs.state === 0 ? 'new' : 'due ' + humanInterval(x.srs.due)}</span>`).join('<br>')}</div></details>`
         : `<button class="btn primary deck-add">Add ${st.total} cards</button>`}
     </div>`).join('')}
@@ -360,13 +363,32 @@ async function Cards() {
       : '<div class="card small muted">No cards yet. Open a lesson and tap "Add flashcards", or talk with Kenta and your corrections become cards.</div>'}`;
   $$('[data-deck]').forEach(el => {
     const d = deckById(el.dataset.deck);
-    const add = $('.deck-add', el), rm = $('.deck-remove', el), per = $('.deck-per', el);
+    const add = $('.deck-add', el), rm = $('.deck-remove', el);
     if (add) add.onclick = async () => { const n = await addDeck(d); toast(`Added ${n} cards. Tap Study to start.`); Cards(); };
     if (rm) rm.onclick = async () => {
       if (!confirm(`Remove "${d.title}"? Its cards and their progress are deleted. You can add the deck again later.`)) return;
       const n = await removeDeck(d); toast(`Removed ${n} cards.`); Cards();
     };
-    if (per) per.onchange = async () => { await setDeckNewPerDay(d, Math.max(0, Number(per.value) || 0)); Cards(); };
+  });
+  wireLimits(Cards);
+}
+
+// Daily limits block (Anki-style): new/day, reviews/day, and "study more today".
+function limitsHTML(l) {
+  const extra = l.extraNew || l.extraReviews ? `<span class="muted"> · today +${l.extraNew} new${l.extraReviews ? `, +${l.extraReviews} reviews` : ''}</span>` : '';
+  return `<div class="row small" style="gap:12px;flex-wrap:wrap">
+      <label class="row" style="gap:6px">New / day <input type="number" class="lim-new" min="0" max="500" value="${l.newPerDay}" style="width:70px"></label>
+      <label class="row" style="gap:6px">Reviews / day <input type="number" class="lim-rev" min="0" max="9999" value="${l.reviewsPerDay}" style="width:80px"></label></div>
+    <div class="row small" style="gap:6px;margin-top:8px;flex-wrap:wrap"><span>Study more today${extra}:</span>
+      <button class="btn more-new" data-n="10">+10 new</button><button class="btn more-new" data-n="25">+25 new</button><button class="btn more-rev" data-n="50">+50 reviews</button></div>`;
+}
+function wireLimits(rerender) {
+  $$('[data-scope]').forEach(el => {
+    const scope = el.dataset.scope || undefined;
+    $('.lim-new', el).onchange = async (e) => { await setLimit(scope, 'new', e.target.value); rerender(); };
+    $('.lim-rev', el).onchange = async (e) => { await setLimit(scope, 'rev', e.target.value); rerender(); };
+    $$('.more-new', el).forEach(b => b.onclick = async () => { await studyMoreToday(scope, { newCards: Number(b.dataset.n) }); toast(`+${b.dataset.n} new cards for today.`); rerender(); });
+    $$('.more-rev', el).forEach(b => b.onclick = async () => { await studyMoreToday(scope, { reviews: Number(b.dataset.n) }); toast(`+${b.dataset.n} reviews for today.`); rerender(); });
   });
 }
 
@@ -377,23 +399,35 @@ async function Review(lessonId) {
   const next = async () => {
     const { queue, due, fresh } = await buildQueue({ lessonId });
     if (!queue.length) {
+      const unseen = (await allCards()).filter(c => c.srs.state === 0 && (!lessonId || c.lessonId === lessonId) && (lessonId || !isExtraDeck(c.lessonId))).length;
       view.innerHTML = `<div class="card" style="text-align:center"><div class="emoji-big">🎉</div><h1>All done for now</h1>
-        <p>${done} cards reviewed. Come back tomorrow, or talk with Kenta.</p><a class="btn primary" href="#talk/today">Talk with Kenta</a></div>`;
+        <p>${done} cards reviewed. Come back tomorrow, or talk with Kenta.</p>
+        ${unseen ? `<p class="small muted">${unseen} new cards are still waiting. Study more now?</p>
+          <div class="row" style="justify-content:center;margin-bottom:12px"><button class="btn primary" data-more="10">+10 new</button><button class="btn" data-more="20">+20 new</button><button class="btn" data-more="${unseen}">All ${unseen}</button></div>` : ''}
+        <a class="btn" href="#talk/today">Talk with Kenta</a></div>`;
+      $$('[data-more]').forEach(b => b.onclick = async () => { await studyMoreToday(lessonId, { newCards: Number(b.dataset.more) }); next(); });
       return;
     }
     show(queue[0], due.length, fresh.length);
   };
   const show = async (card, dueN, newN) => {
-    const production = card.kind === 'correction' || (card.kind === 'word' && card.srs.reps % 2 === 1 && card.srs.state === 2);
+    const dir = await getDirection();
+    const production = card.kind === 'correction' || dir === 'en'
+      || (dir === 'mixed' && card.kind === 'word' && card.srs.reps % 2 === 1 && card.srs.state === 2);
     const front = production
-      ? `<div class="emoji-big">${esc(card.emoji || '🗣')}</div><p style="text-align:center">${esc(card.kind === 'correction' ? card.meaning : card.meaning)}</p>
-         ${card.note ? `<p class="small muted" style="text-align:center">${esc(card.note)}</p>` : ''}<p class="small muted" style="text-align:center">Say it in Japanese, out loud.</p>`
+      ? `<div class="emoji-big">${esc(card.emoji || '🗣')}</div><p style="text-align:center;font-size:20px"><b>${esc(card.meaning)}</b></p>
+         ${card.kind === 'correction' && card.note ? `<p class="small muted" style="text-align:center">${esc(card.note)}</p>` : ''}<p class="small muted" style="text-align:center">Say it in Japanese, out loud.</p>`
       : `<div class="jp-big">${esc(card.front)}</div><div style="text-align:center">${speakBtn(sayCard(card))}</div>
          <p class="small muted" style="text-align:center">Read it aloud. What does it mean?</p>`;
-    view.innerHTML = `<div class="row spread small muted"><span>${deckById(lessonId) ? esc(deckById(lessonId).title) + ' · ' : ''}${dueN} due · ${newN} new</span><a href="#cards">Exit</a></div>
+    view.innerHTML = `<div class="row spread small muted"><span>${deckById(lessonId) ? esc(deckById(lessonId).title) + ' · ' : ''}${dueN} due · ${newN} new</span>
+        <span class="row" style="gap:8px"><select id="dir" title="Card direction" style="width:auto;padding:4px 6px;font-size:13px">
+          <option value="jp" ${dir === 'jp' ? 'selected' : ''}>日本語 → English</option>
+          <option value="en" ${dir === 'en' ? 'selected' : ''}>English → 日本語</option>
+          <option value="mixed" ${dir === 'mixed' ? 'selected' : ''}>Mixed</option></select><a href="#cards">Exit</a></span></div>
       <div class="card review-card" id="rc">${front}
         <button class="btn big" id="flip" style="margin-top:16px">Show answer</button></div>`;
     wireSpeak();
+    $('#dir').onchange = async () => { await setDirection($('#dir').value); stopAudio(); show(card, dueN, newN); };
     if (!production) speak(sayCard(card)).catch(() => {});
     $('#flip').onclick = async () => {
       const iv = await preview(card);
@@ -465,7 +499,8 @@ async function Settings() {
       ${known.length ? '<button class="btn danger" id="kwclear">Clear list</button>' : ''}</div>
     </div>
     <div class="card"><h2 style="margin-top:0">4. Study settings</h2>
-      <label>New cards per day</label><input type="number" id="newper" min="0" max="60" value="${newPerDay}">
+      <label>New cards per day</label><input type="number" id="newper" min="0" max="500" value="${newPerDay}">
+      <label>Maximum reviews per day</label><input type="number" id="revper" min="0" max="9999" value="${await kvGet('reviewsPerDay', 200)}">
       <p class="small muted">Fluent Forever suggests 15 to 30. If you miss a day, lower it by 2 or 3 for a few days.</p>
     </div>
     <div class="card"><h2 style="margin-top:0">5. Move between phone and laptop</h2>
@@ -487,6 +522,7 @@ async function Settings() {
   $('#dialect').onchange = () => kvSet('dialect', $('#dialect').value);
   $('#ttsmode').onchange = () => kvSet('ttsMode', $('#ttsmode').value);
   $('#newper').onchange = () => kvSet('newPerDay', Math.max(0, Number($('#newper').value) || 0));
+  $('#revper').onchange = () => kvSet('reviewsPerDay', Math.max(0, Number($('#revper').value) || 0));
   $('#kwsave').onclick = async () => {
     let text = $('#kwtext').value;
     const f = $('#kwfile').files[0];
